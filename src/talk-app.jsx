@@ -36,6 +36,8 @@ const sheetFor = (eyesClosed, mouth) => SHEETS[(eyesClosed ? 3 : 0) + mouth];
 const SRC = (sheet, r, c) => charConfig.src(sheet, r, c);
 // 最後のグリーンは、OBS などのクロマキーで背景を抜くため（トマリの絵には緑を使っていない）
 const BG_OPTIONS = ['#FFF8EE', '#FDEFEF', '#EEF4FB', '#2B2926', '#00FF00'];
+// 色の名前（読み上げ・ツールチップ用。前は "#FFF8EE" のような色の番号を読み上げていた）
+const BG_LABELS = ['クリーム', 'うすいピンク', 'うすい水色', '暗い灰色（ダーク）', 'グリーン（クロマキー用）'];
 
 // 音声ファイルを再生できなかった時に、画面に出す文
 const FILE_ERROR_MESSAGE = 'この音声ファイルは再生できません（このブラウザが対応していない形式か、ファイルが壊れています）';
@@ -340,7 +342,7 @@ function App() {
         <TweakSection label="見た目"></TweakSection>
         <TweakSlider label="キャラサイズ" value={t.charSize} min={30} max={92} unit="vmin"
           onChange={(v) => setTweak('charSize', v)}></TweakSlider>
-        <TweakColor label="背景色" value={t.bgColor} options={BG_OPTIONS}
+        <TweakColor label="背景色" value={t.bgColor} options={BG_OPTIONS} optionLabels={BG_LABELS}
           onChange={(v) => setTweak('bgColor', v)}></TweakColor>
       </TweaksPanel>
     </div>
