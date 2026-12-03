@@ -37,6 +37,11 @@ const SRC = (sheet, r, c) => charConfig.src(sheet, r, c);
 // 最後のグリーンは、OBS などのクロマキーで背景を抜くため（トマリの絵には緑を使っていない）
 const BG_OPTIONS = ['#FFF8EE', '#FDEFEF', '#EEF4FB', '#2B2926', '#00FF00'];
 
+// 音声ファイルを再生できなかった時に、画面に出す文
+const FILE_ERROR_MESSAGE = 'この音声ファイルは再生できません（このブラウザが対応していない形式か、ファイルが壊れています）';
+const AUTOPLAY_HINT = 'ブラウザが自動の再生を止めました。再生バーの ▶ を押してください';
+const AUDIO_OUT_ERROR = '音を出す準備ができませんでした（スピーカー・イヤホンのつながりを確かめて、ページを読み込み直してください）';
+
 // しきい値の刻み（0.005）で足し引きした時の、小数の誤差を消す
 const round3 = (v) => Math.round(v * 1000) / 1000;
 
@@ -49,11 +54,13 @@ function App() {
   const [micPending, setMicPending] = useState(false); // マイクの許可を待つ間など（ボタンの表示用）
   const micBusyRef = useRef(false); // 同じ理由の、すぐに効く印（描き直しを待たない）
   const [micErr, setMicErr] = useState('');
+  const [fileErr, setFileErr] = useState(''); // 音声ファイルを再生できなかった時の文
   const [fileName, setFileName] = useState('');
 
   const charRef = useRef(null);
   const audioElRef = useRef(null);
   const fileUrlRef = useRef(null); // 今、再生バーに渡している音声ファイルの URL
+  const fileSeqRef = useRef(0); // 何番目に選んだファイルか（前のファイルの、遅れて届いた失敗を無視する）
   const fileInputRef = useRef(null);
   const meterRef = useRef(null);
   const engine = useMemo(() => makeAudioEngine({
@@ -141,20 +148,49 @@ function App() {
     }
   }
 
+  // 音声ファイルを再生できなかった時は、画面に出し、原因を追えるようコンソールにも出す
+  // （前は何も出さず、選んでも何も起きないように見えていた。SUPPORT.md は、コンソールのエラーを頼んでいる）
+  function showFileError(message, detail) {
+    console.error('[トマリトーク] 音声ファイルを再生できませんでした:', detail);
+    setFileErr(message);
+  }
+
+  // 音の処理（AudioContext）を動かす（止まっていると、音も口パクも出ない）
+  function resumeAudio() {
+    engine.resume().then((err) => {
+      if (err) showFileError(AUDIO_OUT_ERROR, err);
+    });
+  }
+
   function onFilePick(e) {
-    const f = e.target.files && e.target.files[0];
+    const input = e.target;
+    const f = input.files && input.files[0];
+    // 選んだ物を空にしておく（同じファイルをもう一度選んでも、読み込み直せるように）。
+    // 先に空にする（この後で失敗しても、同じファイルを選び直せるように）
+    input.value = '';
     if (!f) return;
     const el = audioElRef.current;
-    engine.attachAudioEl(el);
-    engine.resume();
+    const seq = ++fileSeqRef.current;
+    setFileErr('');
+    try {
+      engine.attachAudioEl(el);
+    } catch (err) {
+      showFileError(AUDIO_OUT_ERROR, err);
+      return;
+    }
+    resumeAudio();
     // 前に選んだファイルの URL は、もう使わないので放す（残すと、閉じるまでメモリに残る）
     const prevUrl = fileUrlRef.current;
     el.src = fileUrlRef.current = URL.createObjectURL(f);
     if (prevUrl) URL.revokeObjectURL(prevUrl);
-    el.play().catch(() => {});
     setFileName(f.name);
-    // 選んだ物を空にしておく（同じファイルをもう一度選んでも、読み込み直せるように）
-    e.target.value = '';
+    el.play().catch((err) => {
+      if (seq !== fileSeqRef.current) return; // 次のファイルを選んだ後に届いた、前のファイルの失敗
+      if (el.error) return; // 読み込めない形式・壊れたファイルは、<audio> の onError で知らせる
+      if (err && err.name === 'AbortError') return; // 一時停止・読み込み直しで、中断されただけ
+      // Safari など、ファイルを選んだだけでは自動で再生させないブラウザ
+      showFileError(err && err.name === 'NotAllowedError' ? AUTOPLAY_HINT : FILE_ERROR_MESSAGE, err);
+    });
   }
 
   const allFrames = useMemo(() => {
@@ -209,10 +245,20 @@ function App() {
           // 暗い背景では、明るい赤にする（#B3261E のままだとコントラスト比が 2.2:1 で読みにくい）
           <div role="alert" style={{ color: dark ? '#FF8A80' : '#B3261E', fontSize: 13, fontWeight: 700, textAlign: 'center' }}>{micErr}</div>
         ) : null}
-        {/* 再生バーから再生した時も、音の処理（AudioContext）を動かす（止まっていると、音も口パクも出ない） */}
-        <audio ref={audioElRef} controls onPlay={() => engine.resume()} style={{
-          width: 260, display: fileName ? 'block' : 'none', cursor: 'default'
-        }}></audio>
+        {fileErr ? (
+          <div role="alert" style={{ color: dark ? '#FF8A80' : '#B3261E', fontSize: 13, fontWeight: 700, textAlign: 'center' }}>{fileErr}</div>
+        ) : null}
+        {/* 再生バーから再生した時も、音の処理（AudioContext）を動かす（止まっていると、音も口パクも出ない）。
+            読み込めない・壊れたファイルは onError で知らせ、▶ で再生が始まったら「▶ を押して」の文を消す */}
+        <audio ref={audioElRef} controls onPlay={resumeAudio}
+          onError={(e) => {
+            // MediaError は、そのままではコンソールに「MediaError」としか出ないので、番号と中身を出す
+            const err = e.currentTarget.error;
+            showFileError(FILE_ERROR_MESSAGE, err ? `MediaError ${err.code}: ${err.message}` : e.type);
+          }}
+          onPlaying={() => setFileErr((m) => (m === AUTOPLAY_HINT ? '' : m))} style={{
+            width: 260, display: fileName ? 'block' : 'none', cursor: 'default'
+          }}></audio>
         {/* 入りきらない時は、字を 1 文字ずつ折り返さず、ボタンごと次の段へ */}
         <div style={{
           display: 'flex', alignItems: 'center', gap: 14,

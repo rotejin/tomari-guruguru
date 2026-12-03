@@ -231,6 +231,32 @@ test('動いているマイクが向こうの都合で切れたら、止めて�
   assert.equal(await again, true);
 });
 
+test('準備（resume）を待つ間にマイクが切れたら、始めずに知らせる（「マイク停止」のまま残さない）', async () => {
+  let ended = 0;
+  const engine = makeAudioEngine({ onMicEnded: () => { ended += 1; } });
+  const resume = deferred();
+  env.resumes.push(resume);
+  const started = engine.startMic();
+  const stream = new FakeStream();
+  env.micRequests[0].resolve(stream);
+  await settle();
+  // ended のリスナーを付ける前なので、この ended はエンジンに届かない（前は、切れたマイクで
+  // 「動いている」ことになり、音が来ないまま「マイク停止」の表示が残っていた）
+  stream.tracks[0].endByDevice();
+  resume.resolve();
+  assert.equal(await started, false);
+  assert.equal(ended, 1);
+  assert.equal(engine.micOn(), false);
+  assert.equal(env.sources.length, 0, '切れたマイクはつながない');
+
+  // もう一度始められる
+  const again = engine.startMic();
+  assert.equal(env.micRequests.length, 2);
+  env.micRequests[1].resolve(new FakeStream());
+  assert.equal(await again, true);
+  assert.equal(ended, 1);
+});
+
 test('自分で止めた時・前のマイクが後から切れた時は、知らせず、今のマイクも止めない', async () => {
   let ended = 0;
   const engine = makeAudioEngine({ onMicEnded: () => { ended += 1; } });
@@ -266,6 +292,18 @@ test('マイクのエラーの文は、種類ごとに分ける（何でも「�
   assert.match(msg('NotReadableError'), /ほかのアプリ/);
   assert.match(micErrorMessage(new Error('?')), /マイクを使用できません/);
   assert.match(micErrorMessage(undefined), /マイクを使用できません/);
+});
+
+test('resume() は、動いたら null・失敗したらその失敗で終わる（呼ぶ側が、失敗を知らせられる）', async () => {
+  const engine = makeAudioEngine();
+  assert.equal(await engine.resume(), null, 'まだ音の処理を作っていない時');
+  engine.attachAudioEl({});
+  assert.equal(await engine.resume(), null);
+  const resume = deferred();
+  env.resumes.push(resume);
+  const resumed = engine.resume();
+  resume.reject(new DOMException('closed', 'InvalidStateError'));
+  assert.equal((await resumed).name, 'InvalidStateError');
 });
 
 test('resume() が失敗しても、未処理の失敗にしない', async () => {
