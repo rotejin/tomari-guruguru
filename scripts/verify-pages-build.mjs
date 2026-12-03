@@ -50,6 +50,23 @@ function assertReferencedBaseAssetsExist(file, html) {
   }
 }
 
+// 画像が、最後まで書かれているか（前は、あるかだけを見ていて、0 バイトや書きかけの物でも合格にしていた）。
+// WebP は、頭の RIFF の大きさとファイルの大きさが合うか、PNG は、最後の IEND まであるかで見る。
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_IEND = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+
+function assertCompleteImage(path) {
+  const data = readFileSync(path);
+  let ok = data.length > 0;
+  if (EXT === 'webp') {
+    ok = data.length >= 12 && data.toString('latin1', 0, 4) === 'RIFF'
+      && data.toString('latin1', 8, 12) === 'WEBP' && data.readUInt32LE(4) + 8 === data.length;
+  } else if (EXT === 'png') {
+    ok = data.length >= 20 && data.subarray(0, 8).equals(PNG_SIGNATURE) && data.subarray(-8).equals(PNG_IEND);
+  }
+  if (!ok) fail(`${path} is empty or cut off (${data.length} bytes), not a complete ${EXT} file`);
+}
+
 function assertSliceImages() {
   const expected = ROWS * COLS;
   for (const sheet of SHEETS) {
@@ -62,7 +79,9 @@ function assertSliceImages() {
     for (let r = 0; r < ROWS; r += 1) {
       for (let c = 0; c < COLS; c += 1) {
         // ページが使うのと同じ名前（character-config.js の src()）で確かめる
-        assertFile(join(DIST, ...charConfig.src(sheet, r, c).split('/')));
+        const frame = join(DIST, ...charConfig.src(sheet, r, c).split('/'));
+        assertFile(frame);
+        assertCompleteImage(frame);
       }
     }
   }

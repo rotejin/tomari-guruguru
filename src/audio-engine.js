@@ -21,8 +21,9 @@ export function micErrorMessage(e) {
   }
 }
 
-// onMicEnded: 動いているマイクが、ブラウザや OS の側で切れた時（抜いた・ほかのアプリに取られた・
-// 権限を取り消した など）に呼ぶ。その時、エンジンの側ではもうマイクを止めてある。
+// onMicEnded: マイクが、ブラウザや OS の側で切れた時（抜いた・ほかのアプリに取られた・
+// 権限を取り消した など）に呼ぶ。動いている間だけでなく、始めている途中（許可の後の準備の間）に
+// 切れた時も呼ぶ（その時の startMic() は false を返す）。どちらも、エンジンの側ではもうマイクを止めてある。
 export function makeAudioEngine({ onMicEnded } = {}) {
   const st = {
     ctx: null, micAnalyser: null, micStream: null, micSource: null,
@@ -69,6 +70,14 @@ export function makeAudioEngine({ onMicEnded } = {}) {
         await c.resume();
         if (cancelled()) {
           stopTracks(stream);
+          return false;
+        }
+        // resume() を待つ間にマイクが切れていたら（抜いた など）、始めずに知らせる。
+        // ended のリスナーはこの後で付けるので、待つ間に起きた ended は届かない。確かめてから
+        // リスナーを付けるまでに await は無いので、その間に切れても取りこぼさない。
+        if (stream.getTracks().some((t) => t.readyState === 'ended')) {
+          stopTracks(stream);
+          if (onMicEnded) onMicEnded();
           return false;
         }
         const src = c.createMediaStreamSource(stream);
@@ -120,9 +129,11 @@ export function makeAudioEngine({ onMicEnded } = {}) {
       st.fileAnalyser = an;
       st.fileSourceMade = true;
     },
+    // 音の処理（AudioContext）を動かす。動いたら null、動かせなかったら（閉じた後・音の出口が無い など）
+    // その失敗で終わる。失敗は投げない（受け止めないと未処理の失敗になる）。知らせるかどうかは、呼ぶ側が決める。
     resume() {
-      // 失敗しても（閉じた後など）、音が出ないだけで続ける。受け止めないと、未処理の失敗になる
-      if (st.ctx) st.ctx.resume().catch(() => {});
+      if (!st.ctx) return Promise.resolve(null);
+      return st.ctx.resume().then(() => null, (e) => e || new Error('AudioContext.resume() failed'));
     },
     level() { return Math.max(levelOf(st.micAnalyser), levelOf(st.fileAnalyser)); },
     micOn() { return !!st.micAnalyser; }
